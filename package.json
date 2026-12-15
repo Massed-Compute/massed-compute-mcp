@@ -7,8 +7,10 @@
     "build:node": "npm --prefix packages/node run build",
     "test:node": "npm --prefix packages/node test",
     "test:python": "cd packages/python && .venv/bin/pytest tests/",
+    "test:scripts": "node --test scripts/hosted-surface.test.mjs",
     "test:smoke": "node scripts/smoke-test.mjs",
-    "test": "npm run sync-docs && npm run test:node && npm run test:python && npm run test:smoke"
+    "snapshot:update": "node scripts/update-surface-snapshot.mjs",
+    "test": "npm run sync-docs && npm run test:node && npm run test:python && npm run test:scripts && npm run test:smoke"
   },
   "engines": { "node": ">=20" },
   "license": "MIT"

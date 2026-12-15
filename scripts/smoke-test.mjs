@@ -11,7 +11,13 @@
  * Both checks are deliberately unauthenticated, so this job needs no secret:
  *
  *   1. GET returns the public server card — protocol version, and a non-empty
- *      tool catalog.
+ *      tool catalog that matches the committed snapshot in
+ *      fixtures/hosted-surface.json (name, title, description,
+ *      requiredReadonly, annotations; not inputSchema — see
+ *      hosted-surface.mjs). Any difference fails the run (MCDEV-650): the
+ *      wrapper relays tools/list verbatim, so an upstream tool change reaches
+ *      every user with no release here, and someone should accept it on
+ *      purpose with `npm run snapshot:update`.
  *   2. An unauthenticated JSON-RPC POST is rejected with 401 *and* carries a
  *      `WWW-Authenticate: Bearer ... resource_metadata=...` challenge. That is
  *      not an outage, it is the contract: vm-marketplace 51389cd (MCDEV-482)
@@ -23,7 +29,8 @@
  *
  * Exit codes:
  *   0  endpoint healthy, or transiently unreachable (see below)
- *   2  endpoint answered but the contract is wrong
+ *   2  endpoint answered but the contract is wrong, or the tool surface
+ *      differs from the snapshot
  *
  * Reachability fails open, but only for failures that are plausibly transient:
  * a connection error, a timeout, or a 5xx/408/429. A nightly job that reds on
@@ -36,6 +43,10 @@
  * that is permanently closed is the case this job exists to catch; the failure
  * message names the WAF so the likelier cause is checked first.
  */
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { diffSurface, normalizeSurface } from "./hosted-surface.mjs";
 
 const HOSTED_URL = process.env.MC_MCP_HOSTED_URL ?? "https://vm.massedcompute.com/api/mcp";
 const TIMEOUT_MS = 30_000;
@@ -106,6 +117,23 @@ console.log(
     tools.map((t) => t.name).join(", "),
 );
 
+// Tool-surface drift fails the run, but only after the POST check below has
+// also run, so one red night reports both. process.exitCode carries it.
+const snapshot = JSON.parse(
+  readFileSync(fileURLToPath(new URL("./fixtures/hosted-surface.json", import.meta.url)), "utf8"),
+);
+const drift = diffSurface(snapshot, normalizeSurface(card));
+if (drift.length > 0) {
+  console.error(
+    `[smoke] hosted tool surface differs from the snapshot (${drift.length} change(s)):\n` +
+      drift.map((d) => `  - ${d}`).join("\n") +
+      `\nIf the change is intended, run \`npm run snapshot:update\` and commit scripts/fixtures/hosted-surface.json.`,
+  );
+  process.exitCode = 2;
+} else {
+  console.log(`[smoke] tool surface matches the snapshot (${snapshot.length} tools).`);
+}
+
 // The POST path must stay closed to anonymous callers — see the note above.
 let status;
 let location;
@@ -134,7 +162,8 @@ try {
   wwwAuth = res.headers.get("www-authenticate") ?? "";
 } catch (err) {
   console.warn(`[smoke] could not probe the POST path: ${err.message} — skipping that check.`);
-  process.exit(0);
+  // Keeps a surface-drift failure (exitCode 2) from being masked as an outage.
+  process.exit();
 }
 
 // A redirect is still a contract failure — the probe never reached the JSON-RPC

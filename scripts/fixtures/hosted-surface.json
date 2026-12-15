@@ -1,0 +1,223 @@
+[
+  {
+    "name": "account_billing",
+    "title": "Get account billing snapshot",
+    "description": "Retrieve the account's current balance and billing settings (billing method and auto-recharge configuration). balanceCents / balance are the balance shown on the Billing page, in integer cents and as a dollar string; positive is credit available, negative is an amount owed. When they are null, balanceError says why, and the billing settings are still returned: 'temporarily_unavailable' means the balance could not be read right now, so retry after balanceRetryAfterSeconds; 'unavailable' means it cannot be read for this account and retrying will not help, so direct the user to Massed Compute support (not the Billing page, which shows $0 in this case); 'no_payment_account' means the account has no payment-provider customer, so there is no balance on record. A null balance is never a balance of 0. Requires the View billing permission.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Get account billing snapshot"
+    }
+  },
+  {
+    "name": "account_token_validation",
+    "title": "Validate API token",
+    "description": "Confirm that the Bearer token used to call this MCP server is a valid Massed Compute user API key.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Validate API token"
+    }
+  },
+  {
+    "name": "coupon_accepted_products",
+    "title": "List products a coupon is valid for",
+    "description": "Look up which products a coupon code can be applied to, with current inventory availability.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List products a coupon is valid for"
+    }
+  },
+  {
+    "name": "coupon_information",
+    "title": "Get coupon information",
+    "description": "Look up information about a coupon by code.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Get coupon information"
+    }
+  },
+  {
+    "name": "gpu_inventory_list",
+    "title": "List GPU inventory",
+    "description": "Retrieve the comprehensive list of available GPU configurations, their specs, pricing, and current capacity per region.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List GPU inventory"
+    }
+  },
+  {
+    "name": "images_list",
+    "title": "List VM images",
+    "description": "Retrieve the catalog of preconfigured VM images available for deployment.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List VM images"
+    }
+  },
+  {
+    "name": "instances_get",
+    "title": "Get a running instance",
+    "description": "Retrieve a single running VM instance by its UUID. Sensitive fields are redacted: the cleartext VM password, and `command_startup` (the startup command, which can hold a token), which is always redacted even when none was set. Fetch the real values through the REST API if needed.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Get a running instance"
+    }
+  },
+  {
+    "name": "instances_launch",
+    "title": "Launch a new instance",
+    "description": "Deploy a new VM instance. Requires billing to be configured (recharge amount and threshold). This action incurs cost.",
+    "requiredReadonly": 0,
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Launch a new instance"
+    }
+  },
+  {
+    "name": "instances_list",
+    "title": "List running instances",
+    "description": "Retrieve all running VM instances for the authenticated account. Sensitive fields are redacted: the cleartext VM password, and `command_startup` (the startup command, which can hold a token), which is always redacted even when none was set. Fetch the real values through the REST API if needed.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List running instances"
+    }
+  },
+  {
+    "name": "instances_restart",
+    "title": "Restart instances",
+    "description": "Restart one or more VM instances by UUID, including instances that are stopped — this is also how a stopped instance is started again. Already-deleted instances are rejected.",
+    "requiredReadonly": 0,
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Restart instances"
+    }
+  },
+  {
+    "name": "instances_terminate",
+    "title": "Terminate instances",
+    "description": "Terminate one or more VM instances by UUID, including instances that are still initializing or stopped. DESTRUCTIVE: this stops billing for the listed instances and permanently deletes their data; the action cannot be undone. Confirm with the user before invoking.",
+    "requiredReadonly": 0,
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Terminate instances"
+    }
+  },
+  {
+    "name": "recipes_get",
+    "title": "Fetch a recipe by slug",
+    "description": "Fetch the full markdown body of a setup recipe by slug (from recipes_search or recipes_list). Follow it on a VM the user already has or has explicitly asked to provision. Do not launch infrastructure unless they explicitly asked to launch.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Fetch a recipe by slug"
+    }
+  },
+  {
+    "name": "recipes_list",
+    "title": "List setup recipes",
+    "description": "List every step-by-step setup recipe currently available for Massed Compute VMs. Prefer recipes_search when the user has a specific intent — call this only when the user asks open-ended questions like 'what can I set up on a VM?', 'what recipes do you have?', or wants to browse the catalogue. Returns metadata (slug, title, description, tags) only; call recipes_get for the full body.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List setup recipes"
+    }
+  },
+  {
+    "name": "recipes_search",
+    "title": "Search setup recipes",
+    "description": "Find an official setup recipe for software the user wants on a Massed Compute VM they already have or have explicitly asked to provision (web servers, databases, ML stacks, and similar). Prefer this when they want a recipe. Do not skip clarifying questions they still need. Do not skip confirmation on destructive or paid actions. An empty result means fall back to ad-hoc instructions.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Search setup recipes"
+    }
+  },
+  {
+    "name": "ssh_keys_create",
+    "title": "Add an SSH key",
+    "description": "Add a new SSH public key to the authenticated account. Key names may only contain letters, digits and spaces — hyphens, underscores and other punctuation are rejected — e.g. 'codex_ed25519' or 'my-laptop'.",
+    "requiredReadonly": 0,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Add an SSH key"
+    }
+  },
+  {
+    "name": "ssh_keys_delete",
+    "title": "Delete an SSH key",
+    "description": "Remove an SSH key from the account. DESTRUCTIVE: any instances relying on this key may lose access. Confirm with the user before invoking.",
+    "requiredReadonly": 0,
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+      "title": "Delete an SSH key"
+    }
+  },
+  {
+    "name": "ssh_keys_list",
+    "title": "List SSH keys",
+    "description": "List SSH keys associated with the authenticated account.",
+    "requiredReadonly": 1,
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List SSH keys"
+    }
+  }
+]

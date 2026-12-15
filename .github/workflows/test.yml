@@ -72,4 +72,5 @@ jobs:
       - uses: actions/setup-node@v4 # nosemgrep: github-actions-mutable-action-tag
         with:
           node-version: "20"
+      - run: node --test scripts/hosted-surface.test.mjs
       - run: node scripts/smoke-test.mjs
