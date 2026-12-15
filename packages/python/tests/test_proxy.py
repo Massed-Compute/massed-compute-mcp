@@ -256,6 +256,14 @@ def test_unsafe_names_are_base64_encoded():
         assert h["Mcp-Name"] == _b64(name)
 
 
+def test_lone_surrogate_name_is_encoded_like_node_and_the_request_goes_through():
+    # json.loads accepts "\ud800"; strict UTF-8 can't encode it. Node's
+    # Buffer.from turns it into U+FFFD, so Python must send the same bytes.
+    out = _session().forward({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "a\ud800"}})
+    assert seen[0]["headers"]["Mcp-Name"] == "=?base64?Ye+/vQ==?="
+    assert out == [{"jsonrpc": "2.0", "id": 1, "result": {"echo": "tools/call"}}]
+
+
 def test_mcp_name_omitted_when_missing_or_not_a_string():
     assert "Mcp-Name" not in _sent_headers({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}})
     assert "Mcp-Name" not in _sent_headers({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": 5}})

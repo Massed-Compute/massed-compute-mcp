@@ -208,6 +208,12 @@ describe("UpstreamSession protocol headers (MCP 2026-07-28)", () => {
     }
   });
 
+  it("encodes a lone surrogate as U+FFFD and still sends the request", async () => {
+    const h = await sent({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "a\ud800" } });
+    expect(h["mcp-name"]).toBe("=?base64?Ye+/vQ==?=");
+    expect(seen).toHaveLength(1);
+  });
+
   it("omits Mcp-Name when the name param is missing or not a string", async () => {
     expect((await sent({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} }))["mcp-name"]).toBeUndefined();
     expect((await sent({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: 5 } }))["mcp-name"]).toBeUndefined();

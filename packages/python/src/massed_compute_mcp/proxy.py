@@ -88,10 +88,12 @@ def encode_header_value(value: str) -> str:
     """Encode a value for ``Mcp-Name``: plain when it is safe as a header
     value, otherwise the ``=?base64?<utf-8 base64>?=`` sentinel form. A plain
     value that itself starts with the sentinel prefix is encoded so it can't
-    be misread."""
+    be misread. A lone surrogate (which ``json.loads`` accepts) becomes U+FFFD,
+    matching Node's ``Buffer.from(value, "utf8")``, instead of raising."""
     if _PLAIN_HEADER_VALUE.fullmatch(value) and not value.startswith(_BASE64_SENTINEL_PREFIX):
         return value
-    return f"{_BASE64_SENTINEL_PREFIX}{base64.b64encode(value.encode('utf-8')).decode('ascii')}?="
+    utf8 = value.encode("utf-16", "surrogatepass").decode("utf-16", "replace").encode("utf-8")
+    return f"{_BASE64_SENTINEL_PREFIX}{base64.b64encode(utf8).decode('ascii')}?="
 
 
 def mirrored_headers(message: dict[str, Any]) -> dict[str, str]:
