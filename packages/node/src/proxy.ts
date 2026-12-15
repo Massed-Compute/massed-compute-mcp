@@ -5,9 +5,10 @@
  * Every message read from the client is POSTed to the upstream unchanged —
  * this package adds no tool catalog, no schema mangling, no response
  * rewriting. The only things injected are transport-level headers: the
- * stored API key as a Bearer `Authorization` header, plus the
+ * stored API key as a Bearer `Authorization` header, the
  * `MCP-Protocol-Version` / `Mcp-Session-Id` bookkeeping the streamable
- * HTTP transport spec requires.
+ * HTTP transport spec requires, and the `Mcp-Method` / `Mcp-Name` headers
+ * mirrored from the body.
  */
 
 export const MCP_ENDPOINT_PATH = "/api/mcp";
@@ -71,6 +72,55 @@ const parseSseMessages = (body: string): JsonRpcMessage[] => {
   return out;
 };
 
+const META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
+
+/** Body param mirrored into `Mcp-Name`, for the methods that carry one. */
+const NAME_SOURCE: Readonly<Record<string, "name" | "uri">> = {
+  "tools/call": "name",
+  "prompts/get": "name",
+  "resources/read": "uri",
+};
+
+// Visible ASCII with no leading/trailing space: safe to send as-is.
+const PLAIN_HEADER_VALUE = /^[\x21-\x7E](?:[\x20-\x7E]*[\x21-\x7E])?$/;
+const BASE64_SENTINEL_PREFIX = "=?base64?";
+
+/**
+ * Encode a value for `Mcp-Name`: plain when it is safe as a header value,
+ * otherwise the `=?base64?<utf-8 base64>?=` sentinel form. A plain value that
+ * itself starts with the sentinel prefix is encoded so it can't be misread.
+ */
+export const encodeHeaderValue = (value: string): string =>
+  PLAIN_HEADER_VALUE.test(value) && !value.startsWith(BASE64_SENTINEL_PREFIX)
+    ? value
+    : `${BASE64_SENTINEL_PREFIX}${Buffer.from(value, "utf8").toString("base64")}?=`;
+
+/**
+ * Standard request headers MCP 2026-07-28 requires a client to mirror from
+ * the body: `Mcp-Method`, `Mcp-Name` (tools/call, prompts/get,
+ * resources/read) and, on modern-era requests that carry `_meta`,
+ * `MCP-Protocol-Version`. The upstream checks each against the body, so all
+ * three must be sent together. Legacy-era requests ignore them.
+ */
+export const mirroredHeaders = (message: JsonRpcMessage): Record<string, string> => {
+  const headers: Record<string, string> = {};
+  const method = message.method;
+  if (typeof method !== "string" || !PLAIN_HEADER_VALUE.test(method)) return headers;
+  headers["Mcp-Method"] = method;
+  const params =
+    message.params !== null && typeof message.params === "object"
+      ? (message.params as Record<string, unknown>)
+      : undefined;
+  const source = NAME_SOURCE[method];
+  const name = source === undefined ? undefined : params?.[source];
+  if (typeof name === "string") headers["Mcp-Name"] = encodeHeaderValue(name);
+  const meta = params?._meta;
+  const version =
+    meta !== null && typeof meta === "object" ? (meta as Record<string, unknown>)[META_PROTOCOL_VERSION] : undefined;
+  if (typeof version === "string" && PLAIN_HEADER_VALUE.test(version)) headers["MCP-Protocol-Version"] = version;
+  return headers;
+};
+
 export interface UpstreamSessionOptions {
   baseUrl: string;
   /** Full `Bearer <key>` header value. Omitted → unauthenticated request. */
@@ -108,6 +158,7 @@ export class UpstreamSession {
     if (this.opts.authHeader) headers["Authorization"] = this.opts.authHeader;
     if (this.protocolVersion) headers["MCP-Protocol-Version"] = this.protocolVersion;
     if (this.sessionId) headers["Mcp-Session-Id"] = this.sessionId;
+    Object.assign(headers, mirroredHeaders(message));
 
     let res: Response;
     try {
