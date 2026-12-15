@@ -426,12 +426,14 @@ def test_late_404_after_failed_reinit_recovers_instead_of_going_session_less():
 
     # Needs a threaded upstream: one request's 404 is held open while
     # another request's re-init fails.
-    httpd = ThreadingHTTPServer(("localhost", PORT + 10), _Handler)
+    httpd = ThreadingHTTPServer(("127.0.0.1", PORT + 10), _Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
         state = _stateful_upstream()
-        s = UpstreamSession(f"http://localhost:{PORT + 10}", auth_header="Bearer k")
+        # 127.0.0.1, not localhost: Windows spends ~2 s per request on the
+        # IPv6 fallback, which would outrun the joins below.
+        s = UpstreamSession(f"http://127.0.0.1:{PORT + 10}", auth_header="Bearer k")
         s.forward({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})
         state["live"] = "server-restarted"
         failing = _fail_first_init(responder)
@@ -441,7 +443,7 @@ def test_late_404_after_failed_reinit_recovers_instead_of_going_session_less():
         def gated(msg, handler):
             if msg.get("id") == "late":
                 late_seen.set()
-                release_late.wait(5)
+                release_late.wait(30)
             failing(msg, handler)
 
         globals()["responder"] = gated
@@ -451,11 +453,11 @@ def test_late_404_after_failed_reinit_recovers_instead_of_going_session_less():
             target=lambda: late_out.append(s.forward({"jsonrpc": "2.0", "id": "late", "method": "tools/list"}))
         )
         late.start()
-        assert late_seen.wait(5)
+        assert late_seen.wait(30)
         failed = s.forward({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert "re-initialization failed" in failed[0]["error"]["message"]
         release_late.set()
-        late.join(5)
+        late.join(30)
         assert late_out == [[{"jsonrpc": "2.0", "id": "late", "result": {"echo": "tools/list", "sid": "sid-2"}}]]
         for r in seen:
             if json.loads(r["body"]).get("method") != "initialize":
