@@ -162,12 +162,18 @@ class UpstreamSession:
         issued while it runs wait too, so only one upstream session is
         minted and nothing goes out session-less mid-re-init. Returns True
         on success.
+
+        The stale id stays current until a re-init succeeds. A failed
+        re-init (e.g. 503 while the upstream restarts) therefore leaves it in
+        place, so the next 404 on it — including a late one from a request
+        sent before the failure — starts recovery again instead of going out
+        session-less.
         """
         with self._lock:
             pending = self._reinit_done
             if pending is None:
                 if self._session_id != stale_session_id:
-                    return True  # another request already recovered
+                    return True  # another request already replaced this id
                 pending = threading.Event()
                 self._reinit_done = pending
                 owner = True
@@ -189,7 +195,6 @@ class UpstreamSession:
 
     def _do_reinitialize(self) -> bool:
         with self._lock:
-            self._session_id = None
             init_request = self._initialize_request
             self._reinit_counter += 1
             counter = self._reinit_counter
@@ -197,8 +202,10 @@ class UpstreamSession:
             return False
         init = {**init_request, "id": f"mcp-proxy-reinit-{counter}"}
         try:
-            # Fresh negotiation: don't send the stale MCP-Protocol-Version.
+            # Fresh negotiation: send neither the stale session id nor the
+            # stale MCP-Protocol-Version.
             init_headers = self._headers()
+            init_headers.pop("Mcp-Session-Id", None)
             init_headers.pop("MCP-Protocol-Version", None)
             res = self._client.post(self.endpoint(), headers=init_headers, content=json.dumps(init))
             body = _read_capped(res)
@@ -214,8 +221,9 @@ class UpstreamSession:
             with self._lock:
                 if isinstance(version, str):
                     self._protocol_version = version
-                if new_session_id:
-                    self._session_id = new_session_id
+                # Success: adopt the new session (none if the upstream went
+                # stateless).
+                self._session_id = new_session_id or None
             # Ack is a notification; its status doesn't gate the retry (a
             # dead session surfaces as a 404 on the retry itself).
             ack = self._client.post(

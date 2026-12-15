@@ -236,7 +236,7 @@ describe("UpstreamSession stale-session recovery", () => {
     up.expire();
     seen = [];
     const outs = await Promise.all([1, 2, 3].map((id) => s.forward({ jsonrpc: "2.0", id, method: "tools/list" })));
-    // A request issued while the re-init is in flight waits for it.
+    // A request issued after recovery uses the new session directly.
     const late = await s.forward({ jsonrpc: "2.0", id: 4, method: "ping" });
     const methods = seen.map((r) => JSON.parse(r.body).method);
     expect(methods.filter((m) => m === "initialize")).toHaveLength(1);
@@ -256,13 +256,25 @@ describe("UpstreamSession stale-session recovery", () => {
     const s = session("Bearer k");
     await s.forward({ jsonrpc: "2.0", id: 0, method: "initialize", params: {} });
     up.expire();
+    // Hold the replayed initialize open until the mid request has been issued.
+    const inner = respond;
+    let releaseInit!: () => void;
+    const initGate = new Promise<void>((r) => (releaseInit = r));
+    respond = (req, res) => {
+      if (JSON.parse(req.body).method === "initialize") void initGate.then(() => inner(req, res));
+      else inner(req, res);
+    };
     seen = [];
     const first = s.forward({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     // Let the first request's 404 land and the re-init start.
     while (!seen.some((r) => JSON.parse(r.body).method === "initialize")) await new Promise((r) => setTimeout(r, 1));
-    const mid = await s.forward({ jsonrpc: "2.0", id: 2, method: "ping" });
+    const mid = s.forward({ jsonrpc: "2.0", id: 2, method: "ping" });
+    await new Promise((r) => setTimeout(r, 20));
+    // While the initialize is held, the mid request must not have gone out.
+    expect(seen.map((r) => JSON.parse(r.body).method)).toEqual(["tools/list", "initialize"]);
+    releaseInit();
     await first;
-    expect(mid).toEqual([{ jsonrpc: "2.0", id: 2, result: { echo: "ping", sid: "sid-2" } }]);
+    expect(await mid).toEqual([{ jsonrpc: "2.0", id: 2, result: { echo: "ping", sid: "sid-2" } }]);
     expect(seen.filter((r) => JSON.parse(r.body).method === "initialize")).toHaveLength(1);
   });
 
@@ -283,7 +295,10 @@ describe("UpstreamSession stale-session recovery", () => {
     seen = [];
     const outs = await Promise.all([1, 2].map((id) => s.forward({ jsonrpc: "2.0", id, method: "tools/list" })));
     const methods = seen.map((r) => JSON.parse(r.body).method);
-    expect(methods).toEqual(["tools/list", "tools/list", "initialize"]);
+    // Neither request is retried; a 404 that lands after the failure may
+    // start its own (also failing) re-init.
+    expect(methods.filter((m) => m === "tools/list")).toHaveLength(2);
+    expect(methods.filter((m) => m !== "tools/list" && m !== "initialize")).toEqual([]);
     outs.forEach((out, i) =>
       expect(out).toEqual([
         {
@@ -324,15 +339,81 @@ describe("UpstreamSession stale-session recovery", () => {
     };
     const refused = await s.forward({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     expect((refused[0]!.error as { message: string }).message).toContain("re-initialization failed");
-    // Session was dropped; simulate a fresh session id to re-trigger recovery.
+    // The stale id was kept, so the next request re-triggers recovery.
     big = false;
-    (s as unknown as { sessionId: string }).sessionId = "dead";
     seen = [];
     await s.forward({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const init = seen.find((r) => JSON.parse(r.body).method === "initialize")!;
     expect(init.headers["mcp-protocol-version"]).toBeUndefined();
     expect(seen[seen.length - 1]!.headers["mcp-protocol-version"]).toBe("2025-11-25");
     expect(seen[seen.length - 1]!.headers["mcp-session-id"]).toBe("sid-new");
+  });
+
+  it("keeps the stale session id when re-init fails, so a later 404 recovers", async () => {
+    const up = statefulUpstream();
+    const s = session("Bearer k");
+    await s.forward({ jsonrpc: "2.0", id: 0, method: "initialize", params: {} });
+    up.expire();
+    const inner = respond;
+    let failInit = true;
+    respond = (req, res) => {
+      if (failInit && JSON.parse(req.body).method === "initialize") {
+        failInit = false;
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end("restarting");
+        return;
+      }
+      inner(req, res);
+    };
+    seen = [];
+    const failed = await s.forward({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect((failed[0]!.error as { message: string }).message).toContain("re-initialization failed");
+    seen = [];
+    const out = await s.forward({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    expect(seen[0]!.headers["mcp-session-id"]).toBe("sid-1");
+    expect(seen.map((r) => JSON.parse(r.body).method)).toEqual([
+      "tools/list",
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+    ]);
+    expect(out).toEqual([{ jsonrpc: "2.0", id: 2, result: { echo: "tools/list", sid: "sid-2" } }]);
+  });
+
+  it("a late 404 after a failed re-init starts recovery again instead of retrying session-less", async () => {
+    const up = statefulUpstream();
+    const s = session("Bearer k");
+    await s.forward({ jsonrpc: "2.0", id: 0, method: "initialize", params: {} });
+    up.expire();
+    const inner = respond;
+    let failInit = true;
+    let releaseLate!: () => void;
+    const lateGate = new Promise<void>((r) => (releaseLate = r));
+    respond = (req, res) => {
+      const msg = JSON.parse(req.body);
+      if (msg.id === "late") {
+        // Hold this request's 404 until the other re-init has failed.
+        void lateGate.then(() => inner(req, res));
+        return;
+      }
+      if (failInit && msg.method === "initialize") {
+        failInit = false;
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end("restarting");
+        return;
+      }
+      inner(req, res);
+    };
+    seen = [];
+    const late = s.forward({ jsonrpc: "2.0", id: "late", method: "tools/list" });
+    while (!seen.some((r) => JSON.parse(r.body).id === "late")) await new Promise((r) => setTimeout(r, 1));
+    const failed = await s.forward({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect((failed[0]!.error as { message: string }).message).toContain("re-initialization failed");
+    releaseLate();
+    expect(await late).toEqual([{ jsonrpc: "2.0", id: "late", result: { echo: "tools/list", sid: "sid-2" } }]);
+    for (const r of seen) {
+      if (JSON.parse(r.body).method !== "initialize") expect(r.headers["mcp-session-id"]).toBeDefined();
+    }
   });
 
   it("passes a 404 without a session id through unchanged", async () => {

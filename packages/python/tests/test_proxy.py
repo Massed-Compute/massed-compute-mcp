@@ -383,14 +383,86 @@ def test_reinit_refuses_oversized_body_and_adopts_new_protocol_version():
     globals()["responder"] = renegotiate
     refused = s.forward({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert "re-initialization failed" in refused[0]["error"]["message"]
+    # The stale id was kept, so the next request re-triggers recovery.
     opts["big"] = False
-    s._session_id = "dead"
     seen.clear()
     s.forward({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     init = next(r for r in seen if json.loads(r["body"]).get("method") == "initialize")
     assert "MCP-Protocol-Version" not in init["headers"]
     assert seen[-1]["headers"]["MCP-Protocol-Version"] == "2025-11-25"
     assert seen[-1]["headers"]["Mcp-Session-Id"] == "sid-new"
+
+
+def _fail_first_init(inner):
+    state = {"fail": True}
+
+    def responder_fn(msg, handler):
+        if state["fail"] and msg.get("method") == "initialize":
+            state["fail"] = False
+            handler.reply_json({"oops": True}, status=503)
+            return
+        inner(msg, handler)
+
+    return responder_fn
+
+
+def test_failed_reinit_keeps_stale_id_so_a_later_404_recovers():
+    state = _stateful_upstream()
+    s = _session()
+    s.forward({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})
+    state["live"] = "server-restarted"
+    globals()["responder"] = _fail_first_init(responder)
+    failed = s.forward({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert "re-initialization failed" in failed[0]["error"]["message"]
+    seen.clear()
+    out = s.forward({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert seen[0]["headers"]["Mcp-Session-Id"] == "sid-1"
+    assert _methods() == ["tools/list", "initialize", "notifications/initialized", "tools/list"]
+    assert out == [{"jsonrpc": "2.0", "id": 2, "result": {"echo": "tools/list", "sid": "sid-2"}}]
+
+
+def test_late_404_after_failed_reinit_recovers_instead_of_going_session_less():
+    from http.server import ThreadingHTTPServer
+
+    # Needs a threaded upstream: one request's 404 is held open while
+    # another request's re-init fails.
+    httpd = ThreadingHTTPServer(("localhost", PORT + 10), _Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        state = _stateful_upstream()
+        s = UpstreamSession(f"http://localhost:{PORT + 10}", auth_header="Bearer k")
+        s.forward({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})
+        state["live"] = "server-restarted"
+        failing = _fail_first_init(responder)
+        late_seen = threading.Event()
+        release_late = threading.Event()
+
+        def gated(msg, handler):
+            if msg.get("id") == "late":
+                late_seen.set()
+                release_late.wait(5)
+            failing(msg, handler)
+
+        globals()["responder"] = gated
+        seen.clear()
+        late_out: list = []
+        late = threading.Thread(
+            target=lambda: late_out.append(s.forward({"jsonrpc": "2.0", "id": "late", "method": "tools/list"}))
+        )
+        late.start()
+        assert late_seen.wait(5)
+        failed = s.forward({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        assert "re-initialization failed" in failed[0]["error"]["message"]
+        release_late.set()
+        late.join(5)
+        assert late_out == [[{"jsonrpc": "2.0", "id": "late", "result": {"echo": "tools/list", "sid": "sid-2"}}]]
+        for r in seen:
+            if json.loads(r["body"]).get("method") != "initialize":
+                assert "Mcp-Session-Id" in r["headers"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_plain_404_without_session_passes_through():

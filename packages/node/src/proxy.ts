@@ -157,10 +157,15 @@ export class UpstreamSession {
    * issued while it runs wait for it, so only one upstream session is minted
    * and nothing goes out session-less mid-re-init. Resolves true on success.
    * The replayed responses are swallowed — the client already saw its own.
+   *
+   * The stale id stays current until a re-init succeeds. A failed re-init
+   * (e.g. 503 while the upstream restarts) therefore leaves it in place, so
+   * the next 404 on it — including a late one from a request sent before
+   * the failure — starts recovery again instead of going out session-less.
    */
   private reinitialize(staleSessionId: string): Promise<boolean> {
     if (this.reinitInFlight) return this.reinitInFlight;
-    // Another request already recovered from this stale id.
+    // Another request already replaced this stale id with a new session.
     if (this.sessionId !== staleSessionId) return Promise.resolve(true);
     const p = this.doReinitialize().finally(() => {
       this.reinitInFlight = undefined;
@@ -170,7 +175,6 @@ export class UpstreamSession {
   }
 
   private async doReinitialize(): Promise<boolean> {
-    this.sessionId = undefined;
     if (!this.initializeRequest) return false;
     this.reinitCounter += 1;
     const init: JsonRpcMessage = {
@@ -178,8 +182,10 @@ export class UpstreamSession {
       id: `mcp-proxy-reinit-${this.reinitCounter}`,
     };
     try {
-      // Fresh negotiation: don't send the stale MCP-Protocol-Version.
+      // Fresh negotiation: send neither the stale session id nor the stale
+      // MCP-Protocol-Version.
       const initHeaders = this.headers();
+      delete initHeaders["Mcp-Session-Id"];
       delete initHeaders["MCP-Protocol-Version"];
       const res = await fetch(this.endpoint(), {
         method: "POST",
@@ -195,8 +201,8 @@ export class UpstreamSession {
       if (!reply || reply.error !== undefined) return false;
       const version = (reply.result as { protocolVersion?: string } | undefined)?.protocolVersion;
       if (typeof version === "string") this.protocolVersion = version;
-      const newSessionId = res.headers.get("Mcp-Session-Id");
-      if (newSessionId) this.sessionId = newSessionId;
+      // Success: adopt the new session (none if the upstream went stateless).
+      this.sessionId = res.headers.get("Mcp-Session-Id") ?? undefined;
       const ack = await fetch(this.endpoint(), {
         method: "POST",
         headers: this.headers(),
