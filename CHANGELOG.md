@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **MCP 2026-07-28 request headers.** The proxy now mirrors `Mcp-Method` on every request and notification, and `Mcp-Name` on `tools/call` / `prompts/get` (`params.name`) and `resources/read` (`params.uri`). Values that aren't safe as a plain header (non-ASCII, control characters, leading or trailing space) use the `=?base64?…?=` form. On modern-era requests that carry `_meta` `io.modelcontextprotocol/protocolVersion`, `MCP-Protocol-Version` is set from that value. The hosted endpoint checks all three against the body, so modern requests no longer depend on its allowance for clients that send none of them. Legacy-era traffic is unchanged. Message bodies are still forwarded verbatim.
+- **MCP 2026-07-28 request headers.** The proxy now mirrors `Mcp-Method` on every request and notification, and `Mcp-Name` on `tools/call` / `prompts/get` (`params.name`) and `resources/read` (`params.uri`). Values that aren't safe as a plain header (non-ASCII, control characters, leading or trailing space) use the `=?base64?…?=` form. On modern-era requests that carry `_meta` `io.modelcontextprotocol/protocolVersion`, `MCP-Protocol-Version` is set from that value. The hosted endpoint checks all three against the body, so modern requests no longer depend on its allowance for clients that send none of them. Legacy-era requests (after `initialize`) now also carry `Mcp-Method` and, where it applies, `Mcp-Name`; the hosted endpoint ignores both for legacy traffic, and their `MCP-Protocol-Version` is still the negotiated one. Message bodies are still forwarded verbatim.
 
 ## [1.1.0] — 2026-07-23
 
