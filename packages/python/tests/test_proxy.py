@@ -205,6 +205,93 @@ def test_synthesizes_internal_error_when_unreachable():
     assert out[0]["error"]["code"] == -32603
 
 
+def _sent_headers(message, s=None):
+    seen.clear()
+    (s or _session()).forward(message)
+    return seen[0]["headers"]
+
+
+def _b64(value: str) -> str:
+    import base64
+
+    return "=?base64?" + base64.b64encode(value.encode("utf-8")).decode("ascii") + "?="
+
+
+def test_mirrors_method_and_tool_name_for_tools_call():
+    h = _sent_headers({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "instances_list"}})
+    assert h["Mcp-Method"] == "tools/call"
+    assert h["Mcp-Name"] == "instances_list"
+
+
+def test_mcp_name_sources_for_prompts_get_and_resources_read():
+    assert _sent_headers({"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": "p1"}})["Mcp-Name"] == "p1"
+    uri = "mc://recipes/gpu-ollama-llm"
+    assert _sent_headers({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": uri}})["Mcp-Name"] == uri
+
+
+def test_mcp_method_without_name_for_nameless_methods():
+    h = _sent_headers({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert h["Mcp-Method"] == "tools/list"
+    assert "Mcp-Name" not in h
+
+
+def test_mcp_method_on_notifications_not_on_responses():
+    global responder
+
+    def accepted(_msg, handler):
+        handler.send_response(202)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+
+    responder = accepted
+    assert _sent_headers({"jsonrpc": "2.0", "method": "notifications/initialized"})["Mcp-Method"] == (
+        "notifications/initialized"
+    )
+    assert "Mcp-Method" not in _sent_headers({"jsonrpc": "2.0", "id": 9, "result": {}})
+
+
+def test_unsafe_names_are_base64_encoded():
+    for name in ["café", " padded", "line\nbreak", "=?base64?abc?=", ""]:
+        h = _sent_headers({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}})
+        assert h["Mcp-Name"] == _b64(name)
+
+
+def test_mcp_name_omitted_when_missing_or_not_a_string():
+    assert "Mcp-Name" not in _sent_headers({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}})
+    assert "Mcp-Name" not in _sent_headers({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": 5}})
+
+
+def test_modern_request_sets_protocol_version_from_meta():
+    global responder
+
+    def negotiate(msg, handler):
+        handler.reply_json({"jsonrpc": "2.0", "id": msg.get("id"), "result": {"protocolVersion": "2025-06-18"}})
+
+    responder = negotiate
+    s = _session()
+    s.forward({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})
+    h = _sent_headers(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "instances_list",
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        },
+        s,
+    )
+    assert h["MCP-Protocol-Version"] == "2026-07-28"
+    assert h["Mcp-Method"] == "tools/call"
+    assert h["Mcp-Name"] == "instances_list"
+    # Legacy requests keep the negotiated version.
+    assert _sent_headers({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, s)["MCP-Protocol-Version"] == "2025-06-18"
+
+
 def test_parse_error_shape():
     assert parse_error() == {
         "jsonrpc": "2.0",

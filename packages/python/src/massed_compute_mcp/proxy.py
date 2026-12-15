@@ -4,14 +4,17 @@
 Every message read from the client is POSTed to the upstream unchanged —
 this package adds no tool catalog, no schema mangling, no response
 rewriting. The only things injected are transport-level headers: the
-stored API key as a Bearer ``Authorization`` header, plus the
+stored API key as a Bearer ``Authorization`` header, the
 ``MCP-Protocol-Version`` / ``Mcp-Session-Id`` bookkeeping the streamable
-HTTP transport spec requires.
+HTTP transport spec requires, and the ``Mcp-Method`` / ``Mcp-Name`` headers
+mirrored from the body.
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 import sys
 import threading
 from typing import Any
@@ -71,6 +74,51 @@ def _parse_sse_messages(body: str) -> list[dict[str, Any]]:
     return out
 
 
+META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
+
+# Body param mirrored into ``Mcp-Name``, for the methods that carry one.
+_NAME_SOURCE = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+
+# Visible ASCII with no leading/trailing space: safe to send as-is.
+_PLAIN_HEADER_VALUE = re.compile(r"[\x21-\x7E](?:[\x20-\x7E]*[\x21-\x7E])?")
+_BASE64_SENTINEL_PREFIX = "=?base64?"
+
+
+def encode_header_value(value: str) -> str:
+    """Encode a value for ``Mcp-Name``: plain when it is safe as a header
+    value, otherwise the ``=?base64?<utf-8 base64>?=`` sentinel form. A plain
+    value that itself starts with the sentinel prefix is encoded so it can't
+    be misread."""
+    if _PLAIN_HEADER_VALUE.fullmatch(value) and not value.startswith(_BASE64_SENTINEL_PREFIX):
+        return value
+    return f"{_BASE64_SENTINEL_PREFIX}{base64.b64encode(value.encode('utf-8')).decode('ascii')}?="
+
+
+def mirrored_headers(message: dict[str, Any]) -> dict[str, str]:
+    """Standard request headers MCP 2026-07-28 requires a client to mirror
+    from the body: ``Mcp-Method``, ``Mcp-Name`` (tools/call, prompts/get,
+    resources/read) and, on modern-era requests that carry ``_meta``,
+    ``MCP-Protocol-Version``. The upstream checks each against the body, so
+    all three must be sent together. Legacy-era requests ignore them.
+    Mirror of ``mirroredHeaders`` in packages/node/src/proxy.ts."""
+    headers: dict[str, str] = {}
+    method = message.get("method")
+    if not isinstance(method, str) or not _PLAIN_HEADER_VALUE.fullmatch(method):
+        return headers
+    headers["Mcp-Method"] = method
+    params = message.get("params")
+    params = params if isinstance(params, dict) else {}
+    source = _NAME_SOURCE.get(method)
+    name = params.get(source) if source else None
+    if isinstance(name, str):
+        headers["Mcp-Name"] = encode_header_value(name)
+    meta = params.get("_meta")
+    version = meta.get(META_PROTOCOL_VERSION) if isinstance(meta, dict) else None
+    if isinstance(version, str) and _PLAIN_HEADER_VALUE.fullmatch(version):
+        headers["MCP-Protocol-Version"] = version
+    return headers
+
+
 class UpstreamSession:
     """One logical client connection to the upstream. Tracks the negotiated
     protocol version (from the ``initialize`` response) and the upstream
@@ -111,6 +159,7 @@ class UpstreamSession:
                 headers["MCP-Protocol-Version"] = self._protocol_version
             if self._session_id:
                 headers["Mcp-Session-Id"] = self._session_id
+        headers.update(mirrored_headers(message))
 
         try:
             res = self._client.post(self.endpoint(), headers=headers, content=json.dumps(message))

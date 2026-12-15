@@ -164,6 +164,92 @@ describe("UpstreamSession", () => {
   });
 });
 
+describe("UpstreamSession protocol headers (MCP 2026-07-28)", () => {
+  const sent = async (message: Record<string, unknown>, s = session("Bearer k")) => {
+    seen = [];
+    await s.forward(message as never);
+    return seen[0]!.headers;
+  };
+
+  it("mirrors the method in Mcp-Method and the tool name in Mcp-Name for tools/call", async () => {
+    const h = await sent({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "instances_list", arguments: {} } });
+    expect(h["mcp-method"]).toBe("tools/call");
+    expect(h["mcp-name"]).toBe("instances_list");
+  });
+
+  it("uses params.name for prompts/get and params.uri for resources/read", async () => {
+    expect((await sent({ jsonrpc: "2.0", id: 1, method: "prompts/get", params: { name: "p1" } }))["mcp-name"]).toBe("p1");
+    const uri = "mc://recipes/gpu-ollama-llm";
+    expect((await sent({ jsonrpc: "2.0", id: 2, method: "resources/read", params: { uri } }))["mcp-name"]).toBe(uri);
+  });
+
+  it("sends Mcp-Method without Mcp-Name for methods that have no name", async () => {
+    const h = await sent({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    expect(h["mcp-method"]).toBe("tools/list");
+    expect(h["mcp-name"]).toBeUndefined();
+  });
+
+  it("sends Mcp-Method on notifications but not on responses to server requests", async () => {
+    respond = (_req, res) => {
+      res.writeHead(202);
+      res.end();
+    };
+    expect((await sent({ jsonrpc: "2.0", method: "notifications/initialized" }))["mcp-method"]).toBe(
+      "notifications/initialized",
+    );
+    expect((await sent({ jsonrpc: "2.0", id: 9, result: {} }))["mcp-method"]).toBeUndefined();
+  });
+
+  it("base64-encodes names that are not safe as a plain header value", async () => {
+    const enc = (v: string) => `=?base64?${Buffer.from(v, "utf8").toString("base64")}?=`;
+    for (const name of ["café", " padded", "line\nbreak", "=?base64?abc?=", ""]) {
+      const h = await sent({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } });
+      expect(h["mcp-name"]).toBe(enc(name));
+    }
+  });
+
+  it("omits Mcp-Name when the name param is missing or not a string", async () => {
+    expect((await sent({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} }))["mcp-name"]).toBeUndefined();
+    expect((await sent({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: 5 } }))["mcp-name"]).toBeUndefined();
+  });
+
+  it("sets MCP-Protocol-Version from _meta on modern-era requests, over any negotiated version", async () => {
+    respond = (req, res) => {
+      const msg = JSON.parse(req.body);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-06-18" } }));
+    };
+    const s = session("Bearer k");
+    await s.forward({ jsonrpc: "2.0", id: 0, method: "initialize", params: {} });
+    const h = await sent(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "instances_list",
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      },
+      s,
+    );
+    expect(h["mcp-protocol-version"]).toBe("2026-07-28");
+    expect(h["mcp-method"]).toBe("tools/call");
+    expect(h["mcp-name"]).toBe("instances_list");
+    // Legacy requests keep the negotiated version.
+    expect((await sent({ jsonrpc: "2.0", id: 2, method: "tools/list" }, s))["mcp-protocol-version"]).toBe("2025-06-18");
+  });
+
+  it("still forwards the body verbatim", async () => {
+    const request = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "café", arguments: { a: 1 } } };
+    await sent(request);
+    expect(JSON.parse(seen[0]!.body)).toEqual(request);
+  });
+});
+
 describe("parseError", () => {
   it("produces a -32700 response with a null id", () => {
     expect(parseError()).toEqual({
